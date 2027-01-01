@@ -23,41 +23,46 @@ function outputFutureReleaseSchedule(majorVersion, lastReleaseDate) {
     throw new Error(`Unknown version ${majorVersion}, accepted values are ${Object.keys(schedule)}`);
   }
 
-  const { start, maintenance, lts } = schedule[versionKey];
+  const { alpha, start, maintenance, lts } = schedule[versionKey];
 
+  const alphaDateTime = alpha && Temporal.PlainDate.from(alpha);
   const ltsDateTime = lts && Temporal.PlainDate.from(lts);
   const maintenanceDateTime = maintenance && Temporal.PlainDate.from(maintenance);
+  const startDateTime = start && Temporal.PlainDate.from(start);
 
+  const isNowDuringAlpha = alpha && Temporal.PlainDate.compare(Temporal.Now.plainDateTimeISO(), startDateTime) < 0;
   const isNowDuringLTS = lts && Temporal.PlainDate.compare(Temporal.Now.plainDateTimeISO(), ltsDateTime) > 0;
   const weeks = isNowDuringLTS ? 4 : 2;
 
   const startOfCycle =
-    lastReleaseDate?.add({ weeks }) ?? (isNowDuringLTS ? ltsDateTime : Temporal.PlainDate.from(start));
+    lastReleaseDate?.add({ weeks }) ??
+    (isNowDuringLTS ? ltsDateTime : isNowDuringAlpha ? alphaDateTime : startDateTime);
   const endOfCycle = isNowDuringLTS
     ? maintenanceDateTime || ltsDateTime.add({ year: 1 })
-    : ltsDateTime || maintenanceDateTime;
+    : isNowDuringAlpha
+      ? startDateTime
+      : ltsDateTime || maintenanceDateTime;
 
   for (let i = startOfCycle; Temporal.PlainDate.compare(i, endOfCycle) === -1; i = i.add({ weeks })) {
-    console.log(` ${majorVersion}.x.x |  ${i}  | `);
+    console.log(` ${majorVersion}.${isNowDuringAlpha ? '0.0-alpha.x.x.x' : 'x.x'} | ${i} | `);
   }
 
+  const transitionPhase = isNowDuringLTS ? 'Maintenance' : isNowDuringAlpha ? 'Current' : 'LTS';
+  const transitionDate = isNowDuringLTS ? maintenance : isNowDuringAlpha ? start : lts;
+  const noRelease = isNowDuringLTS ? '_No release_' : '';
+
   if (
-    lts &&
-    (maintenance || !isNowDuringLTS) &&
-    (!lastReleaseDate || Temporal.PlainDate.compare(maintenance, lastReleaseDate) > 0)
+    transitionDate &&
+    (!lastReleaseDate || Temporal.PlainDate.compare(transitionDate, lastReleaseDate) > 0)
   ) {
-    console.log(
-      `${majorVersion}.x.x (${isNowDuringLTS ? 'Maintenance' : 'LTS'} transition) |  ${
-        isNowDuringLTS ? maintenance : lts
-      }  | ${isNowDuringLTS ? '_No release_' : ''}`,
-    );
+    console.log(`${majorVersion}.${isNowDuringAlpha ? '0.0' : 'x.x'} (${transitionPhase} transition) | ${transitionDate} | ${noRelease}`);
   }
 }
 
 if (isNaN(majorVersion)) {
   let hasOutputFutureScheduleYet = false;
   const existingReleases = [];
-  const releaseTitle = /^## (\d{4}-\d{2}-\d{2}), Version (\d+\.\d+\.\d+) ([^,]+), (.+)$/;
+  const releaseTitle = /^## (\d{4}-\d{2}-\d{2}), Version (\d+\.\d+\.\d+(?:-[^\s,]+)?) ([^,]+), (.+)$/;
   const securityRelease = /^This is a security release\.$/;
   const fd = await open(majorVersion, 'r');
   let releaseType, lastReleaseDate;
@@ -67,13 +72,19 @@ if (isNaN(majorVersion)) {
       const [, date, version, type, releasers] = releaseTitleMatch;
       lastReleaseDate ??= Temporal.PlainDate.from(date);
       const wasLTSTransition = releaseType && type === '(Current)' && type !== releaseType;
-      if (wasLTSTransition) {
+      const wasCurrentTransition = releaseType && type === '(Alpha)' && type !== releaseType;
+      if (wasLTSTransition || wasCurrentTransition) {
         const majorVersion = existingReleases[0].slice(1, existingReleases[0].indexOf('.'));
-        existingReleases[0] = existingReleases[0].replace('|', '(LTS transition) |');
+        existingReleases[0] = existingReleases[0].replace(
+          '|',
+          `(${wasLTSTransition ? 'LTS' : 'Current'} transition) |`,
+        );
         console.log(existingReleases.splice(0, Infinity, '', '</details>').join('\n'));
-        outputFutureReleaseSchedule(majorVersion, lastReleaseDate);
-        hasOutputFutureScheduleYet = true;
-        console.log('\n\n<details><summary>Current</summary>\n\n' + tableHeader);
+        if (!hasOutputFutureScheduleYet) {
+          outputFutureReleaseSchedule(majorVersion, lastReleaseDate);
+          hasOutputFutureScheduleYet = true;
+        }
+        console.log(`\n\n<details><summary>${wasLTSTransition ? 'Current' : 'Alpha'}</summary>\n\n` + tableHeader);
       }
       existingReleases.unshift(` ${version} | ${date} | ${releasers}`);
       releaseType = type;
